@@ -1,0 +1,1181 @@
+--[[
+  Necro Premium v1.0 — Only whitelisted Access.
+]]
+
+if not game:IsLoaded() then game.Loaded:Wait() end
+
+-- ================================================================
+-- WHITELIST — Add your Roblox usernames here (case-sensitive)
+-- ================================================================
+local WhitelistedUsers = {
+    "343vince343",   -- CHANGE THIS TO YOUR USERNAME
+    "Friend1",
+    "Friend2",
+    "Friend3",
+    "Friend4", 
+    -- Add up to 1000 users below
+}
+
+local function isWhitelisted()
+    local playerName = game:GetService("Players").LocalPlayer.Name
+    for _, name in ipairs(WhitelistedUsers) do
+        if name == playerName then
+            return true
+        end
+    end
+    return false
+end
+
+-- If not whitelisted, silently fail (no GUI, no features, no warnings)
+if not isWhitelisted() then
+    return
+end
+
+-- ================================================================
+-- ANTI-KICK & ANTI-LOGGING
+-- ================================================================
+getgenv().remotespyenable = true
+local oldPrint, oldWarn = print, warn
+print, warn = function() end, function() end
+if syn and syn.crypt and syn.crypt.send then syn.crypt.send = function() end end
+
+-- ================================================================
+-- SERVICES
+-- ================================================================
+local Players, RunService, Workspace, UserInputService, TweenService, Lighting, Stats = 
+    game:GetService("Players"), game:GetService("RunService"), game:GetService("Workspace"),
+    game:GetService("UserInputService"), game:GetService("TweenService"),
+    game:GetService("Lighting"), game:GetService("Stats")
+local LocalPlayer, Camera = Players.LocalPlayer, Workspace.CurrentCamera
+
+-- ================================================================
+-- STATE VARIABLES
+-- ================================================================
+local states = {
+    infiniteJump = false,
+    noclip = false,
+    esp = false,
+    xray = false,
+    stealth = false,
+    autoPrompts = false,
+    fpsBooster = false,
+    speed = 16,
+}
+local defaultSpeed = 16
+local speedBypassConn, noclipConn, espObjects, espGui, xrayConn, stealthConn, promptConn = nil, nil, {}, nil, nil, nil, nil
+local teleportTarget, myPlot = nil, nil
+local savedPosition = nil
+local originalXrayState = false
+
+-- ================================================================
+-- INFINITE JUMP (MID‑AIR)
+-- ================================================================
+UserInputService.JumpRequest:Connect(function()
+    if not states.infiniteJump then return end
+    local char = LocalPlayer.Character
+    if not char then return end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if not hum then return end
+    local state = hum:GetState()
+    if state == Enum.HumanoidStateType.Freefall or state == Enum.HumanoidStateType.Jumping then
+        hum:ChangeState(Enum.HumanoidStateType.Jumping)
+    end
+end)
+
+-- ================================================================
+-- PLOT DETECTION
+-- ================================================================
+local plotPaths = {
+    "Events.Spain.ObstacleVolumes.Plot1",
+    "Events.Spain.ObstacleVolumes.Plot2",
+    "Events.Spain.ObstacleVolumes.Plot3",
+    "Events.Spain.ObstacleVolumes.Plot4",
+    "Events.Spain.ObstacleVolumes.Plot5",
+    "Events.Spain.ObstacleVolumes.Plot6",
+    "Events.Spain.ObstacleVolumes.Plot7",
+    "Events.Spain.ObstacleVolumes.Plot8",
+}
+
+local function findMyPlot()
+    for _, path in ipairs(plotPaths) do
+        local obj = Workspace
+        for seg in path:gmatch("[^%.]+") do if obj then obj = obj:FindFirstChild(seg) else break end end
+        if obj and obj:IsA("BasePart") then
+            if obj:FindFirstChild("Owner") and obj.Owner:IsA("StringValue") and obj.Owner.Value == LocalPlayer.Name then
+                return obj
+            end
+            local char = LocalPlayer.Character
+            if char and char.PrimaryPart then
+                local p = char.PrimaryPart.Position
+                if obj.Position.X - obj.Size.X/2 < p.X and p.X < obj.Position.X + obj.Size.X/2 and
+                   obj.Position.Z - obj.Size.Z/2 < p.Z and p.Z < obj.Position.Z + obj.Size.Z/2 then
+                    return obj
+                end
+            end
+        end
+    end
+    return nil
+end
+
+-- ================================================================
+-- FEATURE TOGGLES (Backend)
+-- ================================================================
+local function setSpeed(speed)
+    states.speed = speed
+    if speedBypassConn then speedBypassConn:Disconnect(); speedBypassConn = nil end
+    local char = LocalPlayer.Character
+    if char then local h = char:FindFirstChild("Humanoid") if h then h.WalkSpeed = speed end end
+    speedBypassConn = RunService.Heartbeat:Connect(function()
+        local c = LocalPlayer.Character
+        if c then local h = c:FindFirstChild("Humanoid") if h and h.WalkSpeed ~= speed then h.WalkSpeed = speed end end
+    end)
+end
+
+local function toggleNoclip(on)
+    states.noclip = on
+    if noclipConn then noclipConn:Disconnect(); noclipConn = nil end
+    if on then
+        noclipConn = RunService.Heartbeat:Connect(function()
+            local c = LocalPlayer.Character
+            if c then for _, p in ipairs(c:GetDescendants()) do if p:IsA("BasePart") then p.CanCollide = false end end end
+        end)
+    else
+        local c = LocalPlayer.Character
+        if c then for _, p in ipairs(c:GetDescendants()) do if p:IsA("BasePart") then p.CanCollide = true end end end
+    end
+end
+
+local function toggleInfiniteJump(on)
+    states.infiniteJump = on
+end
+
+-- ESP
+local function espUpdate()
+    for _, data in pairs(espObjects) do
+        if data.frame then data.frame.Visible = states.esp end
+        if data.highlight then data.highlight.Enabled = states.esp end
+    end
+    if states.esp then
+        for _, player in ipairs(Players:GetPlayers()) do
+            if player ~= LocalPlayer and not espObjects[player] then
+                local frame = Instance.new("Frame")
+                frame.Size = UDim2.new(0, 200, 0, 30)
+                frame.BackgroundTransparency = 1
+                frame.Position = UDim2.new(0.5, -100, 0.5, -15)
+                frame.Visible = true
+                frame.Parent = espGui
+                local label = Instance.new("TextLabel")
+                label.Size = UDim2.new(1, 0, 1, 0)
+                label.BackgroundTransparency = 1
+                label.TextColor3 = Color3.fromRGB(255,255,255)
+                label.TextScaled = true
+                label.Font = Enum.Font.GothamBold
+                label.TextStrokeTransparency = 0.2
+                label.Parent = frame
+                local highlight = Instance.new("Highlight")
+                highlight.FillColor = Color3.fromRGB(255,0,0)
+                highlight.FillTransparency = 0.5
+                highlight.OutlineColor = Color3.fromRGB(255,255,255)
+                highlight.OutlineTransparency = 0.3
+                highlight.Adornee = player.Character
+                highlight.Parent = player.Character or player
+                highlight.Enabled = true
+                local conn
+                conn = RunService.RenderStepped:Connect(function()
+                    local c = player.Character
+                    if not c or not c.PrimaryPart then frame.Visible = false return end
+                    local pos, on = Camera:WorldToScreenPoint(c.PrimaryPart.Position)
+                    if on then
+                        frame.Visible = true
+                        frame.Position = UDim2.new(0, pos.X - 100, 0, pos.Y - 50)
+                        label.Text = player.Name
+                        if highlight.Adornee ~= c then highlight.Adornee = c end
+                    else frame.Visible = false end
+                end)
+                local cleanup
+                cleanup = player.AncestryChanged:Connect(function()
+                    if not player.Parent then
+                        conn:Disconnect(); cleanup:Disconnect(); frame:Destroy(); highlight:Destroy(); espObjects[player] = nil
+                    end
+                end)
+                espObjects[player] = {frame = frame, highlight = highlight}
+            end
+        end
+    end
+end
+local function toggleESP(on)
+    states.esp = on
+    if not espGui then
+        espGui = Instance.new("ScreenGui")
+        espGui.Name = "ESP"
+        espGui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+        espGui.Enabled = true
+    end
+    espUpdate()
+end
+
+-- X-Ray
+local xrayDescAdded = nil
+local function applyXray(obj)
+    if not states.xray then return end
+    if obj:IsA("BasePart") then
+        obj.LocalTransparencyModifier = 0.5
+        obj.Material = Enum.Material.SmoothPlastic
+    elseif obj:IsA("Decal") or obj:IsA("Texture") then
+        obj.Transparency = 0.5
+    end
+end
+local function toggleXray(on)
+    states.xray = on
+    if on then
+        for _, o in ipairs(Workspace:GetDescendants()) do applyXray(o) end
+        if not xrayDescAdded then
+            xrayDescAdded = Workspace.DescendantAdded:Connect(applyXray)
+        end
+    else
+        for _, o in ipairs(Workspace:GetDescendants()) do
+            if o:IsA("BasePart") then
+                o.LocalTransparencyModifier = 0
+                o.Material = Enum.Material.Plastic
+            elseif o:IsA("Decal") or o:IsA("Texture") then
+                o.Transparency = 0
+            end
+        end
+        if xrayDescAdded then xrayDescAdded:Disconnect(); xrayDescAdded = nil end
+    end
+end
+
+-- Stealth
+local function toggleStealth(on)
+    states.stealth = on
+    local char = LocalPlayer.Character
+    if not char then return end
+    if on then
+        for _, p in ipairs(char:GetDescendants()) do if p:IsA("BasePart") then p.Transparency = 1 end end
+        if char.PrimaryPart then char.PrimaryPart.CFrame = CFrame.new(char.PrimaryPart.Position.X, -500, char.PrimaryPart.Position.Z) end
+        if not states.noclip then toggleNoclip(true) end
+    else
+        for _, p in ipairs(char:GetDescendants()) do if p:IsA("BasePart") then p.Transparency = 0 end end
+        local plot = findMyPlot()
+        if plot then char.PrimaryPart.CFrame = CFrame.new(plot.Position + Vector3.new(0,5,0))
+        else char.PrimaryPart.CFrame = CFrame.new(0,10,0) end
+    end
+end
+
+-- Auto Prompts
+local function toggleAutoPrompts(on)
+    states.autoPrompts = on
+    if promptConn then promptConn:Disconnect(); promptConn = nil end
+    if on then
+        promptConn = RunService.Heartbeat:Connect(function()
+            if not states.autoPrompts then return end
+            local char = LocalPlayer.Character
+            if not char or not char.PrimaryPart then return end
+            local pos = char.PrimaryPart.Position
+            for _, p in ipairs(Workspace:GetDescendants()) do
+                if p:IsA("ProximityPrompt") and p.Enabled then
+                    local part = p.Parent
+                    if part and part:IsA("BasePart") then
+                        local dist = (pos - part.Position).Magnitude
+                        if dist <= p.MaxActivationDistance then
+                            p:InputHoldBegin()
+                            task.wait(0.5)
+                            p:InputHoldEnd()
+                        end
+                    end
+                end
+            end
+        end)
+    end
+end
+
+-- Teleport
+local function teleportToPlayer(target)
+    if target and target.Character and target.Character.PrimaryPart then
+        local char = LocalPlayer.Character
+        if char and char.PrimaryPart then
+            char.PrimaryPart.CFrame = target.Character.PrimaryPart.CFrame + Vector3.new(0,3,0)
+            return true
+        end
+    end
+    return false
+end
+
+local function teleportToPlot()
+    if not myPlot then myPlot = findMyPlot() end
+    if myPlot then
+        local char = LocalPlayer.Character
+        if char and char.PrimaryPart then
+            char.PrimaryPart.CFrame = CFrame.new(myPlot.Position + Vector3.new(0,5,0))
+            return true
+        end
+    end
+    return false
+end
+
+-- ================================================================
+-- FPS BOOSTER
+-- ================================================================
+local studsRemoved = {}
+
+local function removeSkybox()
+    pcall(function()
+        for _, child in ipairs(Lighting:GetChildren()) do
+            if child:IsA("Sky") or child:IsA("Atmosphere") then
+                child.Enabled = false
+            end
+        end
+        Lighting.Ambient = Color3.fromRGB(0,0,0)
+        Lighting.Brightness = 0
+        Lighting.ClockTime = 0
+        Lighting.OutdoorAmbient = Color3.fromRGB(0,0,0)
+        for _, obj in ipairs(Workspace:GetDescendants()) do
+            if obj:IsA("Decal") and obj.Name:lower():find("sky") then
+                obj.Transparency = 1
+            end
+        end
+    end)
+end
+
+local function removeStuds()
+    for _, obj in ipairs(Workspace:GetDescendants()) do
+        if obj:IsA("BasePart") and obj.Name:lower():find("stud") then
+            pcall(function()
+                obj.Transparency = 1
+                obj.CanCollide = false
+                obj.LocalTransparencyModifier = 1
+                table.insert(studsRemoved, obj)
+            end)
+        end
+    end
+end
+
+local function restoreStuds()
+    for _, obj in ipairs(studsRemoved) do
+        pcall(function()
+            obj.Transparency = 0
+            obj.CanCollide = true
+            obj.LocalTransparencyModifier = 0
+        end)
+    end
+    studsRemoved = {}
+end
+
+local function restoreSkybox()
+    pcall(function()
+        for _, child in ipairs(Lighting:GetChildren()) do
+            if child:IsA("Sky") or child:IsA("Atmosphere") then
+                child.Enabled = true
+            end
+        end
+        Lighting.Ambient = Color3.fromRGB(127, 127, 127)
+        Lighting.Brightness = 2
+        Lighting.ClockTime = 14
+        Lighting.OutdoorAmbient = Color3.fromRGB(127, 127, 127)
+    end)
+end
+
+local function applyFPSBoosterXray()
+    for _, obj in ipairs(Workspace:GetDescendants()) do
+        if obj:IsA("BasePart") then
+            pcall(function()
+                obj.LocalTransparencyModifier = 0.5
+                obj.Material = Enum.Material.SmoothPlastic
+            end)
+        elseif obj:IsA("Decal") or obj:IsA("Texture") then
+            pcall(function()
+                obj.Transparency = 0.5
+            end)
+        end
+    end
+end
+
+local function revertFPSBoosterXray()
+    for _, obj in ipairs(Workspace:GetDescendants()) do
+        if obj:IsA("BasePart") then
+            pcall(function()
+                obj.LocalTransparencyModifier = 0
+                obj.Material = Enum.Material.Plastic
+            end)
+        elseif obj:IsA("Decal") or obj:IsA("Texture") then
+            pcall(function()
+                obj.Transparency = 0
+            end)
+        end
+    end
+end
+
+-- ================================================================
+-- FPS ISLAND (displays FPS & Ping with red dot warning)
+-- ================================================================
+local fpsIslandGui = nil
+local fpsLabel, pingLabel, redDot = nil, nil, nil
+local currentFPS = 0
+local currentPing = 0
+
+local function createFPSIsland()
+    if fpsIslandGui then return end
+    fpsIslandGui = Instance.new("ScreenGui")
+    fpsIslandGui.Name = "FPSIsland"
+    fpsIslandGui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+    fpsIslandGui.ResetOnSpawn = false
+
+    local frame = Instance.new("Frame")
+    frame.Size = UDim2.new(0, 140, 0, 70)
+    frame.Position = UDim2.new(0, 10, 0, 70)
+    frame.BackgroundColor3 = Color3.fromRGB(10, 10, 15)
+    frame.BackgroundTransparency = 0.3
+    frame.BorderSizePixel = 1
+    frame.BorderColor3 = Color3.fromRGB(0, 200, 255)
+    frame.BorderTransparency = 0.3
+    frame.Parent = fpsIslandGui
+    local frameCorner = Instance.new("UICorner")
+    frameCorner.CornerRadius = UDim.new(0, 8)
+    frameCorner.Parent = frame
+
+    redDot = Instance.new("Frame")
+    redDot.Size = UDim2.new(0, 10, 0, 10)
+    redDot.Position = UDim2.new(1, -14, 0, 4)
+    redDot.BackgroundColor3 = Color3.fromRGB(255, 0, 0)
+    redDot.BorderSizePixel = 0
+    redDot.Visible = false
+    redDot.Parent = frame
+    local dotCorner = Instance.new("UICorner")
+    dotCorner.CornerRadius = UDim.new(1, 0)
+    dotCorner.Parent = redDot
+
+    fpsLabel = Instance.new("TextLabel")
+    fpsLabel.Size = UDim2.new(1, 0, 0.5, 0)
+    fpsLabel.Position = UDim2.new(0, 5, 0, 5)
+    fpsLabel.BackgroundTransparency = 1
+    fpsLabel.Text = "FPS: --"
+    fpsLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+    fpsLabel.TextScaled = true
+    fpsLabel.Font = Enum.Font.GothamBold
+    fpsLabel.TextXAlignment = Enum.TextXAlignment.Left
+    fpsLabel.Parent = frame
+
+    pingLabel = Instance.new("TextLabel")
+    pingLabel.Size = UDim2.new(1, 0, 0.5, 0)
+    pingLabel.Position = UDim2.new(0, 5, 0.5, 5)
+    pingLabel.BackgroundTransparency = 1
+    pingLabel.Text = "Ping: --"
+    pingLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+    pingLabel.TextScaled = true
+    pingLabel.Font = Enum.Font.GothamBold
+    pingLabel.TextXAlignment = Enum.TextXAlignment.Left
+    pingLabel.Parent = frame
+
+    task.spawn(function()
+        while fpsIslandGui and fpsIslandGui.Parent do
+            local fps = math.floor(1 / RunService.RenderStepped:Wait())
+            currentFPS = fps
+            fpsLabel.Text = "FPS: " .. fps
+            local ping = Stats:FindFirstChild("Network") and Stats.Network:FindFirstChild("Ping")
+            if ping then
+                local pingValue = math.floor(ping.Value * 1000)
+                currentPing = pingValue
+                pingLabel.Text = "Ping: " .. pingValue .. "ms"
+            else
+                pingLabel.Text = "Ping: --"
+            end
+            if redDot then
+                redDot.Visible = (currentFPS < 30 or currentPing > 200)
+            end
+            task.wait(0.5)
+        end
+    end)
+end
+
+local function toggleFPSBooster(on)
+    states.fpsBooster = on
+    if on then
+        originalXrayState = states.xray
+        removeSkybox()
+        removeStuds()
+        applyFPSBoosterXray()
+        if not states.xray then
+            states.xray = true
+            if xrayToggle then xrayToggle.setState(true) end
+        end
+        createFPSIsland()
+        statusLabel.Text = "FPS Booster ON"
+        statusLabel.TextColor3 = Color3.fromRGB(0,255,100)
+    else
+        restoreSkybox()
+        restoreStuds()
+        revertFPSBoosterXray()
+        if not originalXrayState then
+            states.xray = false
+            if xrayToggle then xrayToggle.setState(false) end
+            toggleXray(false)
+        end
+        if fpsIslandGui then fpsIslandGui:Destroy(); fpsIslandGui = nil end
+        statusLabel.Text = "FPS Booster OFF"
+        statusLabel.TextColor3 = Color3.fromRGB(255,200,0)
+    end
+    task.wait(2)
+    statusLabel.Text = "Press K to toggle GUI"
+    statusLabel.TextColor3 = Color3.fromRGB(150,150,150)
+end
+
+-- ================================================================
+-- POSITION SAVE
+-- ================================================================
+local function teleportToSaved()
+    if savedPosition then
+        local char = LocalPlayer.Character
+        if char and char.PrimaryPart then
+            char.PrimaryPart.CFrame = CFrame.new(savedPosition + Vector3.new(0,2,0))
+            statusLabel.Text = "Teleported to saved pos"
+            statusLabel.TextColor3 = Color3.fromRGB(0,255,100)
+            task.wait(2)
+            statusLabel.Text = "Press K to toggle GUI"
+            statusLabel.TextColor3 = Color3.fromRGB(150,150,150)
+            return true
+        end
+    end
+    return false
+end
+
+local function savePosition()
+    local char = LocalPlayer.Character
+    if char and char.PrimaryPart then
+        savedPosition = char.PrimaryPart.Position
+        statusLabel.Text = "Position saved!"
+        statusLabel.TextColor3 = Color3.fromRGB(0,255,100)
+        task.wait(2)
+        statusLabel.Text = "Press K to toggle GUI"
+        statusLabel.TextColor3 = Color3.fromRGB(150,150,150)
+    else
+        statusLabel.Text = "Character not loaded"
+        statusLabel.TextColor3 = Color3.fromRGB(255,200,0)
+        task.wait(2)
+        statusLabel.Text = "Press K to toggle GUI"
+        statusLabel.TextColor3 = Color3.fromRGB(150,150,150)
+    end
+end
+
+-- ================================================================
+-- GUI — PREMIUM REALISTIC DESIGN
+-- ================================================================
+local playerGui = LocalPlayer:WaitForChild("PlayerGui", 10)
+if not playerGui then return end
+
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "NecroPremium"
+screenGui.Parent = playerGui
+screenGui.ResetOnSpawn = false
+
+local mainFrame = Instance.new("Frame")
+mainFrame.Size = UDim2.new(0, 340, 0, 540)
+mainFrame.Position = UDim2.new(0, 20, 0.5, -270)
+mainFrame.BackgroundColor3 = Color3.fromRGB(10, 10, 15)
+mainFrame.BackgroundTransparency = 0.15
+mainFrame.BorderSizePixel = 0
+mainFrame.ClipsDescendants = true
+mainFrame.Parent = screenGui
+
+local uiStroke = Instance.new("UIStroke")
+uiStroke.Color = Color3.fromRGB(0, 200, 255)
+uiStroke.Thickness = 2
+uiStroke.Transparency = 0.2
+uiStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+uiStroke.Parent = mainFrame
+
+local corner = Instance.new("UICorner")
+corner.CornerRadius = UDim.new(0, 12)
+corner.Parent = mainFrame
+
+-- Header
+local header = Instance.new("Frame")
+header.Size = UDim2.new(1, 0, 0, 50)
+header.Position = UDim2.new(0, 0, 0, 0)
+header.BackgroundColor3 = Color3.fromRGB(20, 30, 50)
+header.BorderSizePixel = 0
+header.Parent = mainFrame
+local headerGrad = Instance.new("UIGradient")
+headerGrad.Color = ColorSequence.new({
+    ColorSequenceKeypoint.new(0, Color3.fromRGB(20, 30, 50)),
+    ColorSequenceKeypoint.new(1, Color3.fromRGB(10, 15, 30))
+})
+headerGrad.Parent = header
+local headerCorner = Instance.new("UICorner")
+headerCorner.CornerRadius = UDim.new(0, 12)
+headerCorner.Parent = header
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, -80, 1, 0)
+title.Position = UDim2.new(0, 15, 0, 0)
+title.BackgroundTransparency = 1
+title.Text = "Necro Premium"
+title.TextColor3 = Color3.fromRGB(255, 255, 255)
+title.TextScaled = true
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.Font = Enum.Font.GothamBold
+title.Parent = header
+
+local version = Instance.new("TextLabel")
+version.Size = UDim2.new(0, 60, 0, 20)
+version.Position = UDim2.new(1, -70, 0.5, -10)
+version.BackgroundTransparency = 1
+version.Text = "v1.0"
+version.TextColor3 = Color3.fromRGB(100, 180, 255)
+version.TextScaled = true
+version.Font = Enum.Font.Gotham
+version.Parent = header
+
+-- Scroll container
+local scroll = Instance.new("ScrollingFrame")
+scroll.Size = UDim2.new(1, -20, 1, -70)
+scroll.Position = UDim2.new(0, 10, 0, 60)
+scroll.BackgroundTransparency = 1
+scroll.BorderSizePixel = 0
+scroll.ScrollBarThickness = 3
+scroll.ScrollBarImageColor3 = Color3.fromRGB(100, 200, 255)
+scroll.Parent = mainFrame
+
+local contentLayout = Instance.new("UIListLayout")
+contentLayout.SortOrder = Enum.SortOrder.LayoutOrder
+contentLayout.Padding = UDim.new(0, 8)
+contentLayout.Parent = scroll
+
+-- ================================================================
+-- Helper: Toggle switch
+-- ================================================================
+local function createToggle(parent, labelText, initialState, callback)
+    local row = Instance.new("Frame")
+    row.Size = UDim2.new(1, 0, 0, 35)
+    row.BackgroundTransparency = 1
+    row.Parent = parent
+
+    local label = Instance.new("TextLabel")
+    label.Size = UDim2.new(0.6, 0, 1, 0)
+    label.Position = UDim2.new(0, 0, 0, 0)
+    label.BackgroundTransparency = 1
+    label.Text = labelText
+    label.TextColor3 = Color3.fromRGB(220, 220, 220)
+    label.TextXAlignment = Enum.TextXAlignment.Left
+    label.TextScaled = true
+    label.Font = Enum.Font.Gotham
+    label.Parent = row
+
+    local toggleBtn = Instance.new("Frame")
+    toggleBtn.Size = UDim2.new(0, 50, 0, 28)
+    toggleBtn.Position = UDim2.new(0.9, -55, 0.5, -14)
+    toggleBtn.BackgroundColor3 = initialState and Color3.fromRGB(0, 200, 100) or Color3.fromRGB(60, 60, 70)
+    toggleBtn.BorderSizePixel = 0
+    toggleBtn.Parent = row
+
+    local toggleCorner = Instance.new("UICorner")
+    toggleCorner.CornerRadius = UDim.new(0, 14)
+    toggleCorner.Parent = toggleBtn
+
+    local circle = Instance.new("Frame")
+    circle.Size = UDim2.new(0, 22, 0, 22)
+    circle.Position = initialState and UDim2.new(1, -26, 0.5, -11) or UDim2.new(0, 4, 0.5, -11)
+    circle.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+    circle.BorderSizePixel = 0
+    circle.Parent = toggleBtn
+    local circleCorner = Instance.new("UICorner")
+    circleCorner.CornerRadius = UDim.new(0, 11)
+    circleCorner.Parent = circle
+
+    local state = initialState
+    local function updateToggle(s)
+        local targetColor = s and Color3.fromRGB(0, 200, 100) or Color3.fromRGB(60, 60, 70)
+        local targetPos = s and UDim2.new(1, -26, 0.5, -11) or UDim2.new(0, 4, 0.5, -11)
+        local tweenInfo = TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+        TweenService:Create(toggleBtn, tweenInfo, {BackgroundColor3 = targetColor}):Play()
+        TweenService:Create(circle, tweenInfo, {Position = targetPos}):Play()
+        if callback then callback(s) end
+    end
+
+    row.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 then
+            state = not state
+            updateToggle(state)
+        end
+    end)
+    toggleBtn.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 then
+            state = not state
+            updateToggle(state)
+        end
+    end)
+
+    return { setState = function(s) state = s; updateToggle(s) end }
+end
+
+-- ================================================================
+-- Helper: Speed Slider
+-- ================================================================
+local function createSlider(parent, labelText, minVal, maxVal, initial, callback)
+    local row = Instance.new("Frame")
+    row.Size = UDim2.new(1, 0, 0, 50)
+    row.BackgroundTransparency = 1
+    row.Parent = parent
+
+    local label = Instance.new("TextLabel")
+    label.Size = UDim2.new(0.5, 0, 0.5, 0)
+    label.Position = UDim2.new(0, 0, 0, 0)
+    label.BackgroundTransparency = 1
+    label.Text = labelText
+    label.TextColor3 = Color3.fromRGB(220, 220, 220)
+    label.TextXAlignment = Enum.TextXAlignment.Left
+    label.TextScaled = true
+    label.Font = Enum.Font.Gotham
+    label.Parent = row
+
+    local valueDisplay = Instance.new("TextLabel")
+    valueDisplay.Size = UDim2.new(0.2, 0, 0.5, 0)
+    valueDisplay.Position = UDim2.new(0.8, 0, 0, 0)
+    valueDisplay.BackgroundTransparency = 1
+    valueDisplay.Text = tostring(initial)
+    valueDisplay.TextColor3 = Color3.fromRGB(100, 200, 255)
+    valueDisplay.TextScaled = true
+    valueDisplay.Font = Enum.Font.GothamBold
+    valueDisplay.TextXAlignment = Enum.TextXAlignment.Right
+    valueDisplay.Parent = row
+
+    local track = Instance.new("Frame")
+    track.Size = UDim2.new(1, -10, 0, 6)
+    track.Position = UDim2.new(0, 0, 0.7, 0)
+    track.BackgroundColor3 = Color3.fromRGB(50, 50, 60)
+    track.BorderSizePixel = 0
+    track.Parent = row
+    local trackCorner = Instance.new("UICorner")
+    trackCorner.CornerRadius = UDim.new(0, 3)
+    trackCorner.Parent = track
+
+    local fill = Instance.new("Frame")
+    fill.Size = UDim2.new((initial - minVal) / (maxVal - minVal), 0, 1, 0)
+    fill.BackgroundColor3 = Color3.fromRGB(0, 200, 255)
+    fill.BorderSizePixel = 0
+    fill.Parent = track
+    local fillCorner = Instance.new("UICorner")
+    fillCorner.CornerRadius = UDim.new(0, 3)
+    fillCorner.Parent = fill
+
+    local knob = Instance.new("TextButton")
+    knob.Size = UDim2.new(0, 16, 0, 16)
+    knob.Position = UDim2.new((initial - minVal) / (maxVal - minVal), -8, 0.5, -8)
+    knob.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+    knob.BorderSizePixel = 0
+    knob.Text = ""
+    knob.Parent = track
+    local knobCorner = Instance.new("UICorner")
+    knobCorner.CornerRadius = UDim.new(0, 8)
+    knobCorner.Parent = knob
+
+    local dragging = false
+    local function updateKnob(val)
+        local percent = (val - minVal) / (maxVal - minVal)
+        percent = math.clamp(percent, 0, 1)
+        knob.Position = UDim2.new(percent, -8, 0.5, -8)
+        fill.Size = UDim2.new(percent, 0, 1, 0)
+        valueDisplay.Text = tostring(math.floor(val))
+        if callback then callback(math.floor(val)) end
+    end
+
+    knob.MouseButton1Down:Connect(function() dragging = true end)
+    knob.MouseButton1Up:Connect(function() dragging = false end)
+    UserInputService.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 then dragging = false end
+    end)
+
+    UserInputService.InputChanged:Connect(function(input)
+        if dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
+            local absPos = track.AbsolutePosition
+            local size = track.AbsoluteSize.X
+            if size == 0 then return end
+            local mouseX = input.Position.X
+            local percent = (mouseX - absPos.X) / size
+            percent = math.clamp(percent, 0, 1)
+            local val = minVal + percent * (maxVal - minVal)
+            updateKnob(val)
+        end
+    end)
+
+    track.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 then
+            local absPos = track.AbsolutePosition
+            local size = track.AbsoluteSize.X
+            if size == 0 then return end
+            local mouseX = input.Position.X
+            local percent = (mouseX - absPos.X) / size
+            percent = math.clamp(percent, 0, 1)
+            local val = minVal + percent * (maxVal - minVal)
+            updateKnob(val)
+        end
+    end)
+
+    return { setValue = updateKnob }
+end
+
+-- ================================================================
+-- BUILD THE GUI
+-- ================================================================
+
+-- Category: Player
+local catPlayer = Instance.new("Frame")
+catPlayer.Size = UDim2.new(1, 0, 0, 30)
+catPlayer.BackgroundTransparency = 1
+catPlayer.Parent = scroll
+local catLabel = Instance.new("TextLabel")
+catLabel.Size = UDim2.new(1, 0, 1, 0)
+catLabel.BackgroundTransparency = 1
+catLabel.Text = "Player"
+catLabel.TextColor3 = Color3.fromRGB(100, 200, 255)
+catLabel.TextScaled = true
+catLabel.Font = Enum.Font.GothamBold
+catLabel.TextXAlignment = Enum.TextXAlignment.Left
+catLabel.Parent = catPlayer
+
+local jumpToggle = createToggle(scroll, "Infinite Jump", false, function(on) toggleInfiniteJump(on) end)
+local noclipToggle = createToggle(scroll, "Noclip", false, function(on) toggleNoclip(on) end)
+local stealthToggle = createToggle(scroll, "Stealth Mode", false, function(on) toggleStealth(on) end)
+
+-- Category: Visual
+local catVis = Instance.new("Frame")
+catVis.Size = UDim2.new(1, 0, 0, 30)
+catVis.BackgroundTransparency = 1
+catVis.Parent = scroll
+local catVisLabel = Instance.new("TextLabel")
+catVisLabel.Size = UDim2.new(1, 0, 1, 0)
+catVisLabel.BackgroundTransparency = 1
+catVisLabel.Text = "Visual"
+catVisLabel.TextColor3 = Color3.fromRGB(100, 200, 255)
+catVisLabel.TextScaled = true
+catVisLabel.Font = Enum.Font.GothamBold
+catVisLabel.TextXAlignment = Enum.TextXAlignment.Left
+catVisLabel.Parent = catVis
+
+local espToggle = createToggle(scroll, "ESP", false, function(on) toggleESP(on) end)
+local xrayToggle = createToggle(scroll, "X-Ray", false, function(on) toggleXray(on) end)
+
+-- Category: Utility
+local catUtil = Instance.new("Frame")
+catUtil.Size = UDim2.new(1, 0, 0, 30)
+catUtil.BackgroundTransparency = 1
+catUtil.Parent = scroll
+local catUtilLabel = Instance.new("TextLabel")
+catUtilLabel.Size = UDim2.new(1, 0, 1, 0)
+catUtilLabel.BackgroundTransparency = 1
+catUtilLabel.Text = "Utility"
+catUtilLabel.TextColor3 = Color3.fromRGB(100, 200, 255)
+catUtilLabel.TextScaled = true
+catUtilLabel.Font = Enum.Font.GothamBold
+catUtilLabel.TextXAlignment = Enum.TextXAlignment.Left
+catUtilLabel.Parent = catUtil
+
+local promptToggle = createToggle(scroll, "Auto Prompts", false, function(on) toggleAutoPrompts(on) end)
+
+-- Speed Slider
+local speedSlider = createSlider(scroll, "Speed", 1, 200, 16, function(val) setSpeed(val) end)
+
+-- ================================================================
+-- FPS BOOSTER SECTION
+-- ================================================================
+local catFPS = Instance.new("Frame")
+catFPS.Size = UDim2.new(1, 0, 0, 30)
+catFPS.BackgroundTransparency = 1
+catFPS.Parent = scroll
+local catFPSLabel = Instance.new("TextLabel")
+catFPSLabel.Size = UDim2.new(1, 0, 1, 0)
+catFPSLabel.BackgroundTransparency = 1
+catFPSLabel.Text = "Performance"
+catFPSLabel.TextColor3 = Color3.fromRGB(100, 200, 255)
+catFPSLabel.TextScaled = true
+catFPSLabel.Font = Enum.Font.GothamBold
+catFPSLabel.TextXAlignment = Enum.TextXAlignment.Left
+catFPSLabel.Parent = catFPS
+
+local fpsToggle = createToggle(scroll, "FPS Booster", false, function(on) toggleFPSBooster(on) end)
+
+-- ================================================================
+-- POSITION SAVE SECTION
+-- ================================================================
+local catPos = Instance.new("Frame")
+catPos.Size = UDim2.new(1, 0, 0, 30)
+catPos.BackgroundTransparency = 1
+catPos.Parent = scroll
+local catPosLabel = Instance.new("TextLabel")
+catPosLabel.Size = UDim2.new(1, 0, 1, 0)
+catPosLabel.BackgroundTransparency = 1
+catPosLabel.Text = "Position"
+catPosLabel.TextColor3 = Color3.fromRGB(100, 200, 255)
+catPosLabel.TextScaled = true
+catPosLabel.Font = Enum.Font.GothamBold
+catPosLabel.TextXAlignment = Enum.TextXAlignment.Left
+catPosLabel.Parent = catPos
+
+local posRow = Instance.new("Frame")
+posRow.Size = UDim2.new(1, 0, 0, 35)
+posRow.BackgroundTransparency = 1
+posRow.Parent = scroll
+
+local setPosBtn = Instance.new("TextButton")
+setPosBtn.Size = UDim2.new(0.4, 0, 0.8, 0)
+setPosBtn.Position = UDim2.new(0, 0, 0.1, 0)
+setPosBtn.BackgroundColor3 = Color3.fromRGB(40, 40, 50)
+setPosBtn.Text = "Set Pos"
+setPosBtn.TextColor3 = Color3.fromRGB(255,255,255)
+setPosBtn.TextScaled = true
+setPosBtn.Font = Enum.Font.Gotham
+setPosBtn.BorderSizePixel = 0
+setPosBtn.Parent = posRow
+local setPosCorner = Instance.new("UICorner")
+setPosCorner.CornerRadius = UDim.new(0, 4)
+setPosCorner.Parent = setPosBtn
+
+setPosBtn.MouseButton1Click:Connect(function() savePosition() end)
+
+local tpPosBtn = Instance.new("TextButton")
+tpPosBtn.Size = UDim2.new(0.4, 0, 0.8, 0)
+tpPosBtn.Position = UDim2.new(0.6, 0, 0.1, 0)
+tpPosBtn.BackgroundColor3 = Color3.fromRGB(0, 100, 200)
+tpPosBtn.Text = "TP Pos"
+tpPosBtn.TextColor3 = Color3.fromRGB(255,255,255)
+tpPosBtn.TextScaled = true
+tpPosBtn.Font = Enum.Font.GothamBold
+tpPosBtn.BorderSizePixel = 0
+tpPosBtn.Parent = posRow
+local tpPosCorner = Instance.new("UICorner")
+tpPosCorner.CornerRadius = UDim.new(0, 4)
+tpPosCorner.Parent = tpPosBtn
+
+tpPosBtn.MouseButton1Click:Connect(function() teleportToSaved() end)
+
+-- ================================================================
+-- TELEPORT SECTION
+-- ================================================================
+local tpSection = Instance.new("Frame")
+tpSection.Size = UDim2.new(1, 0, 0, 80)
+tpSection.BackgroundTransparency = 1
+tpSection.Parent = scroll
+
+local tpLabel = Instance.new("TextLabel")
+tpLabel.Size = UDim2.new(1, 0, 0, 20)
+tpLabel.Position = UDim2.new(0, 0, 0, 0)
+tpLabel.BackgroundTransparency = 1
+tpLabel.Text = "Teleport"
+tpLabel.TextColor3 = Color3.fromRGB(100, 200, 255)
+tpLabel.TextScaled = true
+tpLabel.Font = Enum.Font.GothamBold
+tpLabel.TextXAlignment = Enum.TextXAlignment.Left
+tpLabel.Parent = tpSection
+
+local tpRow = Instance.new("Frame")
+tpRow.Size = UDim2.new(1, 0, 0, 30)
+tpRow.Position = UDim2.new(0, 0, 0, 25)
+tpRow.BackgroundTransparency = 1
+tpRow.Parent = tpSection
+
+local tpPlayerLabel = Instance.new("TextLabel")
+tpPlayerLabel.Size = UDim2.new(0.4, 0, 1, 0)
+tpPlayerLabel.Position = UDim2.new(0, 0, 0, 0)
+tpPlayerLabel.BackgroundTransparency = 1
+tpPlayerLabel.Text = "To Player:"
+tpPlayerLabel.TextColor3 = Color3.fromRGB(200, 200, 200)
+tpPlayerLabel.TextScaled = true
+tpPlayerLabel.Font = Enum.Font.Gotham
+tpPlayerLabel.Parent = tpRow
+
+local dropdownBtn = Instance.new("TextButton")
+dropdownBtn.Size = UDim2.new(0.25, 0, 0.8, 0)
+dropdownBtn.Position = UDim2.new(0.42, 0, 0.1, 0)
+dropdownBtn.BackgroundColor3 = Color3.fromRGB(40, 40, 50)
+dropdownBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+dropdownBtn.Text = "Select"
+dropdownBtn.TextScaled = true
+dropdownBtn.Font = Enum.Font.Gotham
+dropdownBtn.BorderSizePixel = 0
+dropdownBtn.Parent = tpRow
+local dropCorner = Instance.new("UICorner")
+dropCorner.CornerRadius = UDim.new(0, 4)
+dropCorner.Parent = dropdownBtn
+
+local dropdownList = Instance.new("ScrollingFrame")
+dropdownList.Size = UDim2.new(0.25, 0, 0, 80)
+dropdownList.Position = UDim2.new(0.42, 0, 0.9, 0)
+dropdownList.BackgroundColor3 = Color3.fromRGB(40, 40, 50)
+dropdownList.BackgroundTransparency = 0.9
+dropdownList.BorderSizePixel = 0
+dropdownList.Visible = false
+dropdownList.Parent = tpRow
+dropdownList.ScrollBarThickness = 4
+local listCorner = Instance.new("UICorner")
+listCorner.CornerRadius = UDim.new(0, 4)
+listCorner.Parent = dropdownList
+
+local refreshDropdown = function()
+    for _, c in ipairs(dropdownList:GetChildren()) do if c:IsA("TextButton") then c:Destroy() end end
+    local y = 0
+    for _, pl in ipairs(Players:GetPlayers()) do
+        if pl ~= LocalPlayer then
+            local btn = Instance.new("TextButton")
+            btn.Size = UDim2.new(1, 0, 0, 25)
+            btn.Position = UDim2.new(0, 0, 0, y)
+            btn.BackgroundColor3 = Color3.fromRGB(60,60,70)
+            btn.TextColor3 = Color3.fromRGB(255,255,255)
+            btn.Text = pl.Name
+            btn.TextScaled = true
+            btn.Font = Enum.Font.Gotham
+            btn.BorderSizePixel = 0
+            btn.Parent = dropdownList
+            local c = Instance.new("UICorner")
+            c.CornerRadius = UDim.new(0, 3)
+            c.Parent = btn
+            btn.MouseButton1Click:Connect(function()
+                teleportTarget = pl
+                dropdownBtn.Text = pl.Name
+                dropdownList.Visible = false
+            end)
+            y = y + 27
+        end
+    end
+    dropdownList.Size = UDim2.new(0.25, 0, 0, math.min(y, 80))
+end
+
+dropdownBtn.MouseButton1Click:Connect(function()
+    if dropdownList.Visible then
+        dropdownList.Visible = false
+    else
+        refreshDropdown()
+        dropdownList.Visible = true
+    end
+end)
+
+local tpPlayerBtn = Instance.new("TextButton")
+tpPlayerBtn.Size = UDim2.new(0.2, 0, 0.8, 0)
+tpPlayerBtn.Position = UDim2.new(0.8, 0, 0.1, 0)
+tpPlayerBtn.BackgroundColor3 = Color3.fromRGB(0, 150, 0)
+tpPlayerBtn.Text = "TP"
+tpPlayerBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+tpPlayerBtn.TextScaled = true
+tpPlayerBtn.Font = Enum.Font.GothamBold
+tpPlayerBtn.BorderSizePixel = 0
+tpPlayerBtn.Parent = tpRow
+local tpCorner = Instance.new("UICorner")
+tpCorner.CornerRadius = UDim.new(0, 4)
+tpCorner.Parent = tpPlayerBtn
+
+tpPlayerBtn.MouseButton1Click:Connect(function()
+    if teleportTarget then
+        if teleportToPlayer(teleportTarget) then
+            statusLabel.Text = "Teleported to " .. teleportTarget.Name
+            statusLabel.TextColor3 = Color3.fromRGB(0,255,100)
+        else
+            statusLabel.Text = "Invalid target"
+            statusLabel.TextColor3 = Color3.fromRGB(255,200,0)
+        end
+        task.wait(2)
+        statusLabel.Text = "Press K to toggle GUI"
+        statusLabel.TextColor3 = Color3.fromRGB(150,150,150)
+    end
+end)
+
+local plotBtn = Instance.new("TextButton")
+plotBtn.Size = UDim2.new(0.4, 0, 0.8, 0)
+plotBtn.Position = UDim2.new(0, 0, 0.1, 0)
+plotBtn.BackgroundColor3 = Color3.fromRGB(0, 100, 200)
+plotBtn.Text = "To Plot"
+plotBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+plotBtn.TextScaled = true
+plotBtn.Font = Enum.Font.GothamBold
+plotBtn.BorderSizePixel = 0
+plotBtn.Parent = tpRow
+local plotCorner = Instance.new("UICorner")
+plotCorner.CornerRadius = UDim.new(0, 4)
+plotCorner.Parent = plotBtn
+
+plotBtn.MouseButton1Click:Connect(function()
+    if teleportToPlot() then
+        statusLabel.Text = "Teleported to your plot"
+        statusLabel.TextColor3 = Color3.fromRGB(0,255,100)
+    else
+        statusLabel.Text = "Plot not found"
+        statusLabel.TextColor3 = Color3.fromRGB(255,200,0)
+    end
+    task.wait(2)
+    statusLabel.Text = "Press K to toggle GUI"
+    statusLabel.TextColor3 = Color3.fromRGB(150,150,150)
+end)
+
+-- ================================================================
+-- STATUS LABEL
+-- ================================================================
+local statusLabel = Instance.new("TextLabel")
+statusLabel.Size = UDim2.new(1, -20, 0, 25)
+statusLabel.Position = UDim2.new(0, 10, 1, -30)
+statusLabel.BackgroundTransparency = 1
+statusLabel.Text = "Press K to toggle GUI"
+statusLabel.TextColor3 = Color3.fromRGB(150,150,150)
+statusLabel.TextScaled = true
+statusLabel.Font = Enum.Font.Gotham
+statusLabel.Parent = mainFrame
+
+-- ================================================================
+-- ANIMATED OPEN/CLOSE
+-- ================================================================
+local isOpen = true
+local originalSize = mainFrame.Size
+local originalPos = mainFrame.Position
+local closedSize = UDim2.new(0, 340, 0, 0)
+local closedPos = UDim2.new(0, 20, 0.5, 0)
+
+local contentObjects = {}
+for _, child in ipairs(mainFrame:GetChildren()) do
+    if child ~= corner and child ~= uiStroke then
+        table.insert(contentObjects, child)
+    end
+end
+
+local function toggleGUI()
+    isOpen = not isOpen
+    local targetSize, targetPos
+    for _, obj in ipairs(contentObjects) do
+        obj.Visible = isOpen
+    end
+    if isOpen then
+        targetSize = originalSize
+        targetPos = originalPos
+    else
+        targetSize = closedSize
+        targetPos = closedPos
+    end
+    local tween = TweenService:Create(mainFrame, TweenInfo.new(0.35, Enum.EasingStyle.Quad, Enum.EasingDirection.InOut), {
+        Size = targetSize,
+        Position = targetPos
+    })
+    tween:Play()
+end
+
+UserInputService.InputBegan:Connect(function(input, gp)
+    if gp then return end
+    if input.KeyCode == Enum.KeyCode.K or input.KeyCode == Enum.KeyCode.F1 then
+        toggleGUI()
+    end
+end)
+
+-- ================================================================
+-- RESPAWN HANDLER
+-- ================================================================
+LocalPlayer.CharacterAdded:Connect(function(char)
+    task.wait(0.5)
+    if states.speed ~= defaultSpeed then setSpeed(states.speed) end
+    if states.noclip then toggleNoclip(true) end
+    if states.infiniteJump then
+        local h = char:FindFirstChildOfClass("Humanoid")
+        if h then h.JumpPower = 50 end
+    end
+    if states.stealth then toggleStealth(true) end
+end)
+
+-- ================================================================
+-- INITIAL SETUP
+-- ================================================================
+myPlot = findMyPlot()
+setSpeed(16)
+print("Necro Premium v1.0 loaded — Press K to toggle GUI.")
